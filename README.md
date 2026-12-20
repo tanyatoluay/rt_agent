@@ -164,17 +164,35 @@ tool calls while the agent reasons, which the scripted baselines do not have.
 With 5 patients the smallest attainable two-sided p is 0.0625, so these
 p-values are descriptive only.
 
-### Dose metrics of the best plans (mean over patients)
+### Dose metrics of the best plans (what the score hides)
 
-| Metric | Fixed | Rule-based | Random | LLM agent | Limit |
+The 0–100 score saturates near the top, so the raw dose metrics show the real
+differences more clearly. Values are means over the 5 patients (random search
+first averaged over its 5 repeats per patient); in brackets the mean paired
+difference from the fixed-weight plan of the same patient.
+
+| Metric | Fixed weights | Rule-based | Random search | LLM agent | Limit |
 |---|---|---|---|---|---|
-| PTV D95 [Gy] | 59.81 | 60.00 | 59.86 | 59.99 | ≥ 57 |
-| PTV Dmax [Gy] | 63.36 | 63.55 | 63.71 | 63.92 | ≤ 69 |
-| Cord Dmax [Gy] | 23.73 | 24.09 | 24.25 | 24.00 | ≤ 50 |
-| Esophagus Dmean [Gy] | 3.86 | 3.94 | 3.80 | 3.89 | ≤ 34 |
-| Heart Dmean [Gy] | 2.54 | 2.62 | 2.56 | 2.61 | ≤ 26 |
-| Lungs V20 [%] | 9.95 | 10.00 | 9.95 | 10.04 | ≤ 37 |
-| Lungs Dmean [Gy] | 5.50 | 5.53 | 5.50 | 5.54 | ≤ 20 |
+| PTV D95 [Gy] | 59.81 | 60.00 (+0.18) | 59.86 (+0.05) | 59.99 (+0.18) | ≥ 57 |
+| PTV D98 [Gy] | 59.75 | 60.00 (+0.25) | 59.80 (+0.06) | 59.99 (+0.24) | – |
+| PTV D2 [Gy] | 62.10 | 62.31 (+0.21) | 62.35 (+0.25) | 62.52 (+0.42) | – |
+| PTV Dmax [Gy] | 63.36 | 63.55 (+0.19) | 63.71 (+0.35) | 63.92 (+0.57) | ≤ 69 |
+| PTV homogeneity index, (D2 − D98) / Dmean | 0.039 | 0.038 (−0.001) | 0.042 (+0.003) | 0.042 (+0.003) | – |
+| Cord Dmax [Gy] | 23.73 | 24.09 (+0.37) | 24.25 (+0.52) | 24.00 (+0.27) | ≤ 50 |
+| Esophagus Dmean [Gy] | 3.86 | 3.94 (+0.08) | 3.80 (−0.05) | 3.89 (+0.04) | ≤ 34 |
+| Heart Dmean [Gy] | 2.54 | 2.62 (+0.08) | 2.56 (+0.03) | 2.61 (+0.07) | ≤ 26 |
+| Lungs V20 [%] | 9.95 | 10.00 (+0.05) | 9.95 (+0.00) | 10.04 (+0.09) | ≤ 37 |
+| Lungs Dmean [Gy] | 5.50 | 5.53 (+0.03) | 5.50 (+0.00) | 5.54 (+0.04) | ≤ 20 |
+
+**What this shows.** The rule-based tuner and the LLM agent raise target
+coverage by the same amount (D95 and D98 about +0.2 Gy, reaching the 60 Gy
+prescription). The rule-based tuner does it while keeping the target slightly
+more homogeneous (homogeneity index 0.038 vs 0.042). The LLM agent accepts a
+somewhat hotter target (D2 +0.42 Gy, Dmax +0.57 Gy) but spares the cord a little
+better (+0.27 vs +0.37 Gy). Random search barely improves coverage and gives
+the largest increase in cord dose. All OAR changes are a few tenths of a Gy at most, far
+below every limit. The homogeneity index uses Dmean in place of D50, because D50
+was not logged.
 
 ### Convergence within the budget
 
