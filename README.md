@@ -24,6 +24,13 @@ benchmarks (fixed weights, rule-based, random search; `baselines.py`) are not AI
 they call the same tools under the same budget so Claude can be compared with them
 fairly.
 
+The MCP server exposes the **six core planning tools** (`get_objective_weights`,
+`get_plan_metrics`, `evaluate_plan`, `adjust_weight`, `run_optimizer`,
+`compare_iterations`) plus **two session-management helpers**
+(`get_session_summary`, `reset_session`). The helpers only report or restart a
+session; they are not planning actions and are not available to the scripted
+agent or the baselines.
+
 ![Agentic radiotherapy planning loop](docs/figures/agentic_planning_flowchart.svg)
 
 Everything that must be identical across methods (starting weights, admissible
@@ -31,8 +38,7 @@ actions, budget, solver, evaluation) lives in `PlanningEnvironment`. The MCP ser
 makes no decisions itself; it only exposes the tools to Claude.
 
 *Option, not used for the results here:* `agent.py` drives Claude through the
-Anthropic API instead of MCP (a scripted loop with a fixed model and prompt, which
-also supports the no-history ablation). It needs `ANTHROPIC_API_KEY`.
+Anthropic API instead of MCP (a scripted loop with a fixed model and prompt). It needs `ANTHROPIC_API_KEY`.
 
 ## 2. Pipeline
 
@@ -88,8 +94,7 @@ also supports the no-history ablation). It needs `ANTHROPIC_API_KEY`.
    | `fixed` | Default-weight plan (iteration 0) |
    | `rule` | Deterministic: worst-scoring criterion → raise the matching objective's weight |
    | `random` | Random admissible adjustments (1–3 per call) |
-   | `llm` | Claude agent with full conversation history and `compare_iterations` |
-   | `llm_no_history` | Ablation: context reset after every optimizer call |
+   | `llm` | Claude as the agent (through MCP in this study), with its full history of plans and `compare_iterations` |
 
 7. **Logging and analysis.** Every tool call goes to `events.jsonl`, every plan to
    `iterations.jsonl`, and every LLM message to `transcript.json`. `analyze.py`
@@ -107,12 +112,11 @@ optimizer calls and at most 3 weight changes per call. Raw runs are in
 
 **How the LLM agent was run.** These LLM runs did not use the API agent loop
 (`agent.py`). Instead a Claude session (Claude desktop app) acted as the agent,
-calling the same six environment tools that `mcp_server.py` exposes
-(`get_objective_weights`, `evaluate_plan`, `adjust_weight`, `run_optimizer`, …)
-under the same budget and rules. They are stored as method `llm_mcp` in
+calling the six core planning tools that `mcp_server.py` exposes
+(`get_objective_weights`, `evaluate_plan`, `get_plan_metrics`, `adjust_weight`,
+`run_optimizer`, `compare_iterations`) under the same budget and rules. They are stored as method `llm_mcp` in
 `results/portpy_5pt/` and relabelled `llm` in the analysis folder so that
-`analyze.py` picks them up. One run per patient; the no-history ablation was not
-run (see limitations).
+`analyze.py` picks them up. One run per patient.
 
 ### Scores (mean ± SD over patients and repeats)
 
@@ -310,7 +314,7 @@ rt_agent/
 ├── rt_agent/
 │   ├── environment.py        # budget, validation, solve cache, the six tools
 │   ├── scorecard.py          # piecewise-linear plan-quality score
-│   ├── agent.py              # Claude API agent loop (memory="full" | "none")
+│   ├── agent.py              # Claude API agent loop (optional)
 │   ├── baselines.py          # fixed, rule-based, random search
 │   ├── mcp_server.py         # same tools exposed to the Claude desktop app
 │   ├── logger.py, config.py, tools.py
@@ -348,20 +352,24 @@ python scripts/run_experiment.py --methods fixed,rule,random
 python scripts/run_experiment.py --mock --out results/mock_test   # tests the LLM loop offline
 ```
 
-**PortPy (real patient).** This downloads `Lung_Patient_3` (~2 GB) on first run:
+**PortPy (real patients).** `config/portpy_lung.json` lists the five cohort
+patients (`Lung_Patient_6`, `7`, `23`, `28`, `32`; about 0.3–1.8 GB each with the
+planner beams). Each one is downloaded from Hugging Face on first use:
 
 ```bash
 python scripts/validate_environment.py --config config/portpy_lung.json
-python scripts/run_experiment.py --config config/portpy_lung.json --methods fixed,rule,random --out results/portpy_v1
-python scripts/analyze.py results/portpy_v1
-python scripts/plot_dvh.py results/portpy_v1 --patient Lung_Patient_3
+python scripts/run_experiment.py --config config/portpy_lung.json --methods fixed,rule,random --out results/portpy_5pt
+python scripts/analyze.py results/portpy_5pt
+python scripts/plot_dvh.py results/portpy_5pt --patient Lung_Patient_28
 ```
+
+To reproduce the pilot (section 4), add `--patients Lung_Patient_3 --out results/portpy_v1`.
 
 **LLM methods.** These need an Anthropic API key, billed separately from a Claude.ai subscription:
 
 ```bash
 export ANTHROPIC_API_KEY=...
-python scripts/run_experiment.py --config config/portpy_lung.json --out results/portpy_v1
+python scripts/run_experiment.py --config config/portpy_lung.json --methods llm --out results/portpy_5pt
 ```
 
 Finished runs are skipped on re-run, so you can add the LLM methods to an
@@ -372,12 +380,28 @@ faster but needs a free academic license. CLARABEL also works.
 
 **Claude desktop app demo.** Add the block in
 `config/claude_desktop_config.example.json` (with your absolute paths) to the
-app's MCP config. The `rt-planner` tools then appear in chat.
+app's MCP config. The `rt-planner` tools then appear in chat. The server loads one
+patient per session: set `RT_AGENT_CONFIG` to `config/portpy_lung.json` and
+`RT_AGENT_PATIENT` to the patient id (default: the first patient in the config).
+Logs go to `results/mcp_sessions/<timestamp>/` (or `RT_AGENT_LOG_DIR`).
 
 ## 7. Reproducibility notes
 
-- Model name, temperature, system prompt (`agent.SYSTEM_PROMPT`), config and
-  scorecard are saved with every experiment (`config_used.json`).
+- **Config and scorecard** are saved with every experiment (`config_used.json`),
+  whichever way the agent is run.
+- **Scripted API agent (`agent.py`, method `llm`).** The model
+  id, temperature and max tokens come from the `llm` block of the config, the
+  system prompt is fixed in code (`agent.SYSTEM_PROMPT`), and the full
+  conversation (every message and tool call) is saved as `transcript.json` per
+  run. These runs are fully reproducible from the repository.
+- **Claude desktop sessions through MCP (the results in section 3, method
+  `llm_mcp`).** The model is whatever the desktop app uses at the time, not
+  `llm.model` from the config; the instructions come from the app plus the MCP
+  server's tool descriptions, not `agent.SYSTEM_PROMPT`; and no `transcript.json`
+  is written. The environment still logs every tool call (`events.jsonl`) and
+  every plan (`iterations.jsonl`), so the weight trajectory is fully
+  reproducible, but the agent's reasoning is not. Record the model name and date
+  when reporting such runs.
 - Invalid tool calls are rejected without changing state, and they are counted
   as a measure of decision consistency.
 - With fewer than 6 patients, the Wilcoxon signed-rank test can't reach
