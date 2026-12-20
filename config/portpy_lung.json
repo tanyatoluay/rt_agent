@@ -1,7 +1,7 @@
 {
   "_comment": "Real experiments: PortPy lung IMRT. Start with one patient; add more once the pipeline works and you know the solve time.",
   "backend": "portpy",
-  "patients": ["Lung_Patient_3"],
+  "patients": ["Lung_Patient_6", "Lung_Patient_7", "Lung_Patient_23", "Lung_Patient_28", "Lung_Patient_32"],
   "scorecard": "config/scorecard_lung.json",
 
   "budget": 10,

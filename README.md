@@ -3,8 +3,6 @@
 Research code for *An LLM-Based Agentic Framework for Autonomous Objective Weight
 Tuning in Radiotherapy Treatment Planning*.
 
-> **Computational research only. Not for clinical use.**
-
 In inverse planning, a treatment plan comes from minimizing a weighted sum of
 objectives (PTV coverage, cord sparing, lung sparing, …). Choosing those weights
 is the manual, trial-and-error part of a planner's job. This project gives a
@@ -16,56 +14,27 @@ simple baselines **under the same fixed optimizer budget**.
 
 ## 1. Overall architecture
 
-```mermaid
-flowchart LR
-    subgraph Methods["Decision makers (interchangeable)"]
-        LLM["Claude agent<br/><code>agent.py</code><br/>full history / no-history ablation"]
-        BASE["Baselines<br/><code>baselines.py</code><br/>fixed · rule · random"]
-        MCP["MCP server<br/><code>mcp_server.py</code><br/>Claude desktop app demo"]
-    end
+![MCP-based agentic AI for radiotherapy planning](docs/figures/mcp_agentic_ai_architecture.svg)
 
-    subgraph Env["PlanningEnvironment (environment.py)"]
-        TOOLS["6 tools<br/>get_objective_weights · adjust_weight<br/>run_optimizer · evaluate_plan<br/>get_plan_metrics · compare_iterations"]
-        RULES["Budget (10 solves)<br/>action validation<br/>solve cache"]
-        LOG["Logger<br/><code>logger.py</code><br/>events / iterations / transcript"]
-    end
+Claude (in the Claude desktop app) is the agent: it observes the plan, reasons
+about it and decides which objective weights to change. It reaches the planning
+environment only through the **MCP server** (`rt-planner`), which exposes the
+tools. PortPy computes the dose and a fixed scorecard grades the plan. The
+benchmarks (fixed weights, rule-based, random search; `baselines.py`) are not AI:
+they call the same tools under the same budget so Claude can be compared with them
+fairly.
 
-    subgraph Backend["Planning backend"]
-        PP["PortPy lung IMRT<br/><code>portpy_backend.py</code>"]
-        TOY["2D toy phantom<br/><code>toy_backend.py</code>"]
-    end
-
-    SC["Fixed scorecard<br/><code>scorecard.py</code> +<br/><code>scorecard_lung.json</code>"]
-
-    LLM --> TOOLS
-    BASE --> TOOLS
-    MCP --> TOOLS
-    TOOLS --> RULES --> PP & TOY
-    PP & TOY -->|dose → DVH metrics| SC
-    SC -->|score 0–100| TOOLS
-    TOOLS --> LOG
-```
+![Agentic radiotherapy planning loop](docs/figures/agentic_planning_flowchart.svg)
 
 Everything that must be identical across methods (starting weights, admissible
-actions, budget, solver, evaluation) lives in `PlanningEnvironment`. The LLM, the
-baselines and the desktop-app demo all call the **same six tools** under the
-**same rules**, so they can be compared fairly.
+actions, budget, solver, evaluation) lives in `PlanningEnvironment`. The MCP server
+makes no decisions itself; it only exposes the tools to Claude.
+
+*Option, not used for the results here:* `agent.py` drives Claude through the
+Anthropic API instead of MCP (a scripted loop with a fixed model and prompt, which
+also supports the no-history ablation). It needs `ANTHROPIC_API_KEY`.
 
 ## 2. Pipeline
-
-```mermaid
-flowchart TD
-    A["PortPy dataset (Hugging Face)<br/>CT · structures · beams ·<br/>precomputed influence matrix A"] --> B
-    B["Load patient + Lung_2Gy_30Fx protocol<br/>build optimization structures<br/>down-sample A to 5.88×5.88×6 mm"] --> C
-    C["Iteration 0: solve with default weights<br/>min Σ wᵢ fᵢ(A·x) s.t. constraints"] --> D
-    D["Dose = A·x → DVH metrics<br/>→ scorecard (0–100)"] --> E{"Budget left?"}
-    E -->|yes| F["Method chooses ≤3 weight changes<br/>each × 0.5 / 0.75 / 1.5 / 2.0"]
-    F --> G["Validation layer<br/>reject illegal actions (counted)"]
-    G --> C2["Re-optimize (charged 1 call)"]
-    C2 --> D
-    E -->|no / method stops| H["Report best plan within budget"]
-    H --> I["analyze.py → tables, paired tests,<br/>convergence plot<br/>plot_dvh.py → DVH figures"]
-```
 
 ### Step by step
 
@@ -127,7 +96,158 @@ flowchart TD
    produces summary tables, paired tests and convergence plots. `plot_dvh.py`
    draws DVHs of each method's best plan.
 
-## 3. Example patient: Lung_Patient_3
+## 3. Results: 5 lung patients
+
+Cohort: `Lung_Patient_6`, `7`, `23`, `28` and `32` from the PortPy dataset
+(60 Gy / 30 fx, 7 planner beams each), same protocol, scorecard, solver (SCS) and
+down-sampled grid as in the pipeline above. Every method has a budget of 10
+optimizer calls and at most 3 weight changes per call. Raw runs are in
+[`results/portpy_5pt/`](results/portpy_5pt); tables and figures in
+[`results/portpy_5pt_analysis/`](results/portpy_5pt_analysis).
+
+**How the LLM agent was run.** These LLM runs did not use the API agent loop
+(`agent.py`). Instead a Claude session (Claude desktop app) acted as the agent,
+calling the same six environment tools that `mcp_server.py` exposes
+(`get_objective_weights`, `evaluate_plan`, `adjust_weight`, `run_optimizer`, …)
+under the same budget and rules. They are stored as method `llm_mcp` in
+`results/portpy_5pt/` and relabelled `llm` in the analysis folder so that
+`analyze.py` picks them up. One run per patient; the no-history ablation was not
+run (see limitations).
+
+### Scores (mean ± SD over patients and repeats)
+
+| Method | Best score | Criteria passed | Optimizer calls | Solver time |
+|---|---|---|---|---|
+| Fixed weights | 99.34 ± 0.33 | 7 / 7 | 0 | – |
+| Rule-based | **99.99 ± 0.01** | 7 / 7 | 7 | 90 ± 31 s |
+| Random search (5 repeats) | 99.51 ± 0.28 | 7 / 7 | 10 | 151 ± 48 s |
+| LLM agent (via MCP, 1 run) | 99.98 ± 0.02 | 7 / 7 | 5.2 | 97 ± 53 s |
+
+### Per patient
+
+| Patient | Fixed | Rule-based | Random (mean ± SD, n = 5) | LLM agent | LLM calls used |
+|---|---|---|---|---|---|
+| 6 | 99.63 | 100.00 | 99.72 ± 0.12 | 99.99 | 5 |
+| 7 | 99.45 | 99.99 | 99.62 ± 0.17 | 99.98 | 5 |
+| 23 | 99.34 | 99.99 | 99.56 ± 0.09 | 99.98 | 5 |
+| 28 | 98.78 | 99.98 | 99.05 ± 0.24 | 99.94 | 5 |
+| 32 | 99.51 | 99.99 | 99.61 ± 0.11 | 99.99 | 6 |
+
+![Best score per patient and method](results/portpy_5pt_analysis/fig_best_score_by_patient.png)
+
+### Paired comparisons (best score, paired by patient)
+
+| LLM agent vs | Mean difference | Wins / ties / losses | Wilcoxon p |
+|---|---|---|---|
+| Fixed weights | +0.64 | 5 / 0 / 0 | 0.0625 |
+| Random search | +0.47 | 5 / 0 / 0 | 0.0625 |
+| Rule-based | −0.01 | 0 / 0 / 5 | 0.0625 |
+
+With 5 patients the smallest attainable two-sided p is 0.0625, so these
+p-values are descriptive only.
+
+### Dose metrics of the best plans (mean over patients)
+
+| Metric | Fixed | Rule-based | Random | LLM agent | Limit |
+|---|---|---|---|---|---|
+| PTV D95 [Gy] | 59.81 | 60.00 | 59.86 | 59.99 | ≥ 57 |
+| PTV Dmax [Gy] | 63.36 | 63.55 | 63.71 | 63.92 | ≤ 69 |
+| Cord Dmax [Gy] | 23.73 | 24.09 | 24.25 | 24.00 | ≤ 50 |
+| Esophagus Dmean [Gy] | 3.86 | 3.94 | 3.80 | 3.89 | ≤ 34 |
+| Heart Dmean [Gy] | 2.54 | 2.62 | 2.56 | 2.61 | ≤ 26 |
+| Lungs V20 [%] | 9.95 | 10.00 | 9.95 | 10.04 | ≤ 37 |
+| Lungs Dmean [Gy] | 5.50 | 5.53 | 5.50 | 5.54 | ≤ 20 |
+
+### Convergence within the budget
+
+![Convergence, 5 patients](results/portpy_5pt_analysis/fig_convergence.png)
+
+### DVHs of the best plan per method (Lung_Patient_28, the patient with the most headroom)
+
+![DVH Lung_Patient_28](results/portpy_5pt_analysis/fig_dvh_Lung_Patient_28.png)
+
+The rule-based and LLM plans (whose curves overlap) give the PTV a slightly
+steeper shoulder at 60 Gy. They pay for it with somewhat more esophagus dose in
+the 10–15 Gy range, though the mean stays far below the goal. Cord, heart and
+lung curves are practically identical across methods.
+
+### Interpretation
+
+- **The LLM agent and the rule-based tuner reach the same place.** Both push
+  PTV D95 from about 59.8 Gy to 60.0 Gy, mainly by raising the PTV underdose
+  weight, and end within 0.01 points of each other. The LLM agent used fewer
+  optimizer calls (5.2 vs 7) and stopped on its own once the score was within
+  about 0.01 of the ceiling.
+- **Both clearly beat fixed weights and random search** on every patient.
+  Random search spends its full budget and improves less (+0.17 on average).
+- **OAR sparing is essentially unchanged.** Gains in coverage cost at most a few
+  tenths of a Gy in cord, esophagus and heart dose, and lung V20/Dmean move by
+  less than 0.1. All plans stay far below every OAR limit.
+- **Ceiling effect.** Every default plan already passes all 7 criteria
+  (98.8–99.6 / 100), and the only criterion below its goal is PTV D95. With at
+  most about 1 point of headroom, the scorecard cannot really separate rule-based
+  and LLM tuning. Tighter OAR goals, deliberately degraded starting plans or
+  harder cases are needed before the comparison is informative.
+
+### What the agentic AI optimizes
+
+The dose in every voxel is linear in the beamlet intensities, $d = A x$, where
+$A$ is the precomputed influence matrix and $x \ge 0$ are the beamlet
+intensities. For a given set of weights $w$, PortPy solves the convex problem
+
+$$
+x^*(w) = \arg\min_{x \ge 0} \; \sum_{k} w_k \, f_k(Ax) \; + \; w_s \, S(x)
+\quad \text{s.t. hard dose constraints,}
+$$
+
+with one term per objective of the `Lung_2Gy_30Fx` protocol
+($D_p$ = prescription dose per fraction, 60 Gy / 30 = 2 Gy; $|\cdot|$ = number of optimization voxels in a structure):
+
+| Objective | Formula $f_k(d)$ | Default weight $w_k^0$ |
+|---|---|---|
+| PTV underdose | $\frac{1}{\lvert PTV \rvert}\sum_{i \in PTV} \max(D_p - d_i,\,0)^2$ | $10^5$ |
+| PTV overdose | $\frac{1}{\lvert PTV \rvert}\sum_{i \in PTV} \max(d_i - D_p,\,0)^2$ | $10^4$ |
+| OAR sparing, $s \in$ {CORD, ESOPHAGUS, HEART, LUNG_L, LUNG_R, LUNGS_NOT_GTV} | $\frac{1}{\lvert s \rvert}\sum_{i \in s} d_i^2$ | 10, 20, 20, 10, 10, 10 |
+| Dose fall-off rings RIND_0 … RIND_4 (0–5, 5–10, 10–30, 30–50, > 50 mm around the PTV) | $\frac{1}{\lvert r \rvert}\sum_{i \in r} d_i^2$ | 5, 5, 3, 3, 3 |
+| Smoothness (fixed, not tunable) | $S(x) = \frac{0.6}{n_c}\lVert Q_x x \rVert^2 + \frac{0.4}{n_r}\lVert Q_y x \rVert^2$ | 100 |
+
+The hard constraints (max dose in the rings: 1.1, 1.05, 0.9, 0.85 and 0.75 × prescription,
+plus PortPy's clinical criteria) are never changed. The protocol also lists a
+linear cord overdose term (weight 100, threshold 50 Gy), but PortPy 1.2.0 does not
+implement that objective type, so changing its weight has no effect.
+
+**The agent's decision.** At each step the agent chooses up to three weights and a
+factor for each:
+
+$$
+w_k \leftarrow \operatorname{clip}\!\left(\alpha_k \, w_k,\; \tfrac{w_k^0}{100},\; 100\,w_k^0\right),
+\qquad \alpha_k \in \{0.5,\ 0.75,\ 1.5,\ 2.0\},
+$$
+
+then calls `run_optimizer` to get $x^*(w)$. This is repeated at most 10 times
+(the optimizer budget $B = 10$).
+
+**What it is judged on.** Each new plan is graded by the frozen scorecard. Every
+criterion $c$ (PTV D95, PTV Dmax, cord Dmax, esophagus Dmean, heart Dmean, lung V20,
+lung Dmean) gets a piecewise-linear score $s_c \in [0, 1]$: 1 at or better than the
+goal, 0.5 exactly at the limit, and falling linearly in between and beyond. The plan score is
+
+$$
+\text{Score}(w) = 100 \cdot \frac{\sum_c p_c \, s_c\big(A\,x^*(w)\big)}{\sum_c p_c},
+$$
+
+with priorities $p_c$ (3 for PTV D95 and cord Dmax, 2 for PTV Dmax and the lung
+metrics, 1 for esophagus and heart). The agent's goal is
+$\max_{t \le B} \text{Score}(w^{(t)})$.
+
+**What the agent actually changed.** On all 5 patients the only criterion below its
+goal was PTV D95. The agent repeatedly doubled the **PTV underdose** weight
+($10^5 \to$ up to $4.8 \times 10^6$). Early on it also halved the **RIND_0** and
+**LUNGS_NOT_GTV** weights, and it lowered the **PTV overdose** weight by × 0.75 to
+give coverage more room. On patient 28, where PTV Dmax approached its goal, it
+raised the overdose weight again (× 1.5).
+
+## 4. Pilot patient: Lung_Patient_3
 
 A real lung patient from the PortPy dataset: 60 Gy / 30 fx, 7 beams,
 SCS solver, about 16 s per solve on the down-sampled grid (18k × 2.5k influence matrix).
@@ -140,7 +260,6 @@ Results are in [`results/portpy_v1/`](results/portpy_v1).
 | Fixed weights | 99.49 | 7 / 7 | 0 | – |
 | Rule-based | **99.99** | 7 / 7 | 7 | 108 s |
 | Random search (5 repeats) | 99.66 ± 0.13 | 7 / 7 | 10 | 149 ± 9 s |
-| LLM / LLM no-history | *not run yet (needs `ANTHROPIC_API_KEY`)* | | | |
 
 ### Dose metrics of each method's best plan
 
@@ -184,7 +303,7 @@ Results are in [`results/portpy_v1/`](results/portpy_v1).
 - **Heart.** The heart gets 0 Gy on this patient, so `HEART_Dmean` passes
   trivially and its DVH panel is empty. It is most likely outside the treated region.
 
-## 4. Repository layout
+## 5. Repository layout
 
 ```
 rt_agent/
@@ -213,7 +332,7 @@ rt_agent/
 └── results/                  # experiment outputs (portpy_v1 = example above)
 ```
 
-## 5. Quick start
+## 6. Quick start
 
 ```bash
 python -m venv .venv
@@ -255,7 +374,7 @@ faster but needs a free academic license. CLARABEL also works.
 `config/claude_desktop_config.example.json` (with your absolute paths) to the
 app's MCP config. The `rt-planner` tools then appear in chat.
 
-## 6. Reproducibility notes
+## 7. Reproducibility notes
 
 - Model name, temperature, system prompt (`agent.SYSTEM_PROMPT`), config and
   scorecard are saved with every experiment (`config_used.json`).
