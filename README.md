@@ -112,20 +112,34 @@ optimizer calls and at most 3 weight changes per call. Raw runs are in
 
 **How the LLM agent was run.** These LLM runs did not use the API agent loop
 (`agent.py`). Instead a Claude session (Claude desktop app) acted as the agent,
-calling the six core planning tools that `mcp_server.py` exposes
-(`get_objective_weights`, `evaluate_plan`, `get_plan_metrics`, `adjust_weight`,
-`run_optimizer`, `compare_iterations`) under the same budget and rules. They are stored as method `llm_mcp` in
+with access to the six core planning tools that `mcp_server.py` exposes, under
+the same budget and rules. Across the five patients it actually used four of them:
+
+| Planning tool | Calls (5 patients) |
+|---|---|
+| `adjust_weight` | 43 |
+| `evaluate_plan` | 31 |
+| `run_optimizer` | 26 |
+| `get_objective_weights` | 1 |
+| `get_plan_metrics` | 0 |
+| `compare_iterations` | 0 |
+
+The runs are stored as method `llm_mcp` in
 `results/portpy_5pt/` and relabelled `llm` in the analysis folder so that
 `analyze.py` picks them up. One run per patient.
 
 ### Scores (mean ± SD over patients and repeats)
 
-| Method | Best score | Criteria passed | Optimizer calls | Solver time |
-|---|---|---|---|---|
-| Fixed weights | 99.34 ± 0.33 | 7 / 7 | 0 | – |
-| Rule-based | **99.99 ± 0.01** | 7 / 7 | 7 | 90 ± 31 s |
-| Random search (5 repeats) | 99.51 ± 0.28 | 7 / 7 | 10 | 151 ± 48 s |
-| LLM agent (via MCP, 1 run) | 99.98 ± 0.02 | 7 / 7 | 5.2 | 97 ± 53 s |
+| Method | Best score | Criteria passed | Optimizer calls | Solver time | Total wall time |
+|---|---|---|---|---|---|
+| Fixed weights | 99.34 ± 0.33 | 7 / 7 | 0 | – | – |
+| Rule-based | **99.99 ± 0.01** | 7 / 7 | 7 | 90 ± 31 s | 91 ± 31 s |
+| Random search (5 repeats) | 99.51 ± 0.28 | 7 / 7 | 10 | 151 ± 48 s | 152 ± 49 s |
+| LLM agent (via MCP, 1 run) | 99.98 ± 0.02 | 7 / 7 | 5.2 | 97 ± 53 s | 316 ± 28 s |
+
+The agent needed fewer optimizer calls but took longer overall. Its total wall
+time also counts loading the patient into the MCP session and the time between
+tool calls while the agent reasons, which the scripted baselines do not have.
 
 ### Per patient
 
